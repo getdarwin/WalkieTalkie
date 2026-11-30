@@ -224,6 +224,6 @@ Una llamada a un número Zadarma genera cuatro costos:
 1. **Zadarma:** el minuto entrante de su número (según el plan y el país del número) más la renta mensual del número.
 2. **Twilio, SIP entrante:** el minuto de *SIP Domain* entrante.
 3. **Twilio, grabación:** por minuto grabado, más el almacenamiento mientras la grabación exista.
-4. **Transcripción:** la transcripción en vivo de Twilio (Deepgram, por minuto) y la transcripción final con Groq/Whisper.
+4. **Transcripción:** la transcripción en vivo de Twilio (Deepgram, por minuto) y la transcripción final con Deepgram.
 
 Los SMS entrantes los cobra únicamente Zadarma (no pasan por Twilio). Las tarifas cambian: consultar las páginas de precios de Zadarma y de Twilio (*Programmable Voice → SIP Interface* y *Real-Time Transcriptions*) antes de proyectar volumen.

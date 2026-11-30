@@ -511,7 +511,7 @@ function buildNumberModal(phone = '', entry = null, globalKeypressMode = 'auto')
         block_id: 'block_language',
         label: { type: 'plain_text', text: 'Idioma de transcripción' },
         optional: true,
-        hint: { type: 'plain_text', text: 'Mejora la precisión del Whisper. Deja en blanco para auto-detectar.' },
+        hint: { type: 'plain_text', text: 'Fuerza el idioma de la transcripción. Deja en blanco para auto-detectar.' },
         element: {
           type: 'static_select',
           action_id: 'input_language',

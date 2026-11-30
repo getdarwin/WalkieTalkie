@@ -144,10 +144,24 @@ function resolveKeypressMode(entry, globalMode = DEFAULT_KEYPRESS_MODE) {
 // It only runs when the regex finds nothing, on final transcript segments, and
 // it must answer strict JSON so a hallucinated digit can't leak into <Play>.
 
-const LLM_MODEL = process.env.IVR_KEYPRESS_LLM_MODEL || 'qwen/qwen3.8-27b';
+const DEFAULT_LLM_MODEL = 'claude-sonnet-5-5';
+const LLM_MODEL = process.env.IVR_KEYPRESS_LLM_MODEL || DEFAULT_LLM_MODEL;
 const LLM_MIN_CONFIDENCE = 0.7;
-const LLM_TIMEOUT_MS = 4_000;
+const LLM_TIMEOUT_MS = 6_000;
 const LLM_MIN_WORDS = 3;
+const LLM_KEYS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '#', '*'];
+
+// Structured output: the API guarantees the answer matches this schema, so the
+// model can only name a real DTMF key (or null). parseLlmKeypress still checks it.
+const LLM_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    key: { anyOf: [{ type: 'string', enum: LLM_KEYS }, { type: 'null' }] },
+    confidence: { type: 'number' },
+  },
+  required: ['key', 'confidence'],
+  additionalProperties: false,
+};
 
 const LLM_SYSTEM_PROMPT = `You read a fragment of a live transcript from an automated phone system (IVR). \
 It may be in Spanish, Portuguese or English and may contain speech-recognition errors.
@@ -160,17 +174,39 @@ Rules:
 - If the fragment is reading out a verification code ("su código es 1 6 9 4 2 9", "your code is 482913"), key MUST be null.
 - If several keys are offered, choose the one for continuing/receiving/confirming the code.
 - Never guess. If unsure, key null and low confidence.
+- "confidence" is a number between 0 and 1.`;
 
-Answer ONLY with JSON: {"key": string|null, "confidence": number between 0 and 1}`;
-
-let defaultGroqClient = null;
-function getGroqClient() {
-  if (!process.env.GROQ_API_KEY) return null;
-  if (!defaultGroqClient) {
-    const Groq = require('groq-sdk');
-    defaultGroqClient = new Groq({ apiKey: process.env.GROQ_API_KEY, timeout: LLM_TIMEOUT_MS, maxRetries: 0 });
+let defaultClaudeClient = null;
+function getClaudeClient() {
+  if (!process.env.ANTHROPIC_API_KEY) return null;
+  if (!defaultClaudeClient) {
+    const Anthropic = require('@anthropic-ai/sdk');
+    // timeout is in milliseconds; no retries — a late answer is useless mid-call.
+    defaultClaudeClient = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: LLM_TIMEOUT_MS, maxRetries: 0 });
   }
-  return defaultGroqClient;
+  return defaultClaudeClient;
+}
+
+/**
+ * Builds the Messages API request for the keypress classifier.
+ * On Claude Sonnet 5.5, `between_tools` is the lowest thinking setting (no
+ * extended thinking → lowest latency); other models reject it, so it is only
+ * sent there. Server-side fallback re-runs a refused request on another model.
+ */
+function buildLlmRequest(text, model = LLM_MODEL) {
+  return {
+    model,
+    max_tokens: 256,
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    ...(model === 'claude-sonnet-5-5' ? { thinking: { type: 'between_tools' } } : {}),
+    output_config: {
+      effort: 'low',
+      format: { type: 'json_schema', schema: LLM_OUTPUT_SCHEMA },
+    },
+    system: LLM_SYSTEM_PROMPT,
+    messages: [{ role: 'user', content: text.trim() }],
+  };
 }
 
 /**
@@ -208,26 +244,22 @@ function parseLlmKeypress(raw, minConfidence = LLM_MIN_CONFIDENCE) {
  * is not confident. Never throws.
  *
  * @param {string} text
- * @param {{ client?: object }} [deps]  injectable Groq-like client for tests
+ * @param {{ client?: object }} [deps]  injectable Anthropic-like client for tests
  * @returns {Promise<{ digit: string, matched: string, confidence: number } | null>}
  */
-async function detectKeypressWithLlm(text, { client = getGroqClient() } = {}) {
+async function detectKeypressWithLlm(text, { client = getClaudeClient() } = {}) {
   if (!client || !text || typeof text !== 'string') return null;
   if (text.trim().split(/\s+/).length < LLM_MIN_WORDS) return null;
 
   try {
-    const completion = await client.chat.completions.create({
-      model: LLM_MODEL,
-      temperature: 0,
-      max_tokens: 60,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: LLM_SYSTEM_PROMPT },
-        { role: 'user', content: text.trim() },
-      ],
-    });
-    const raw = completion?.choices?.[0]?.message?.content;
-    const result = parseLlmKeypress(raw);
+    const response = await client.beta.messages.create(buildLlmRequest(text));
+    // A declined request is a normal 200 with stop_reason "refusal": never press on it.
+    if (response?.stop_reason === 'refusal') {
+      console.warn('[ivrKeypress] LLM declined:', response.stop_details?.category ?? 'unknown');
+      return null;
+    }
+    const textBlock = (response?.content || []).find((b) => b.type === 'text');
+    const result = parseLlmKeypress(textBlock?.text);
     return result ? { ...result, matched: text.trim().slice(0, 160) } : null;
   } catch (err) {
     console.error('[ivrKeypress] LLM detection failed:', err instanceof Error ? err.message : err);
@@ -255,6 +287,7 @@ module.exports = {
   detectKeypressWithLlm,
   detectKeypressSmart,
   parseLlmKeypress,
+  buildLlmRequest,
   KEYPRESS_MODES,
   DEFAULT_KEYPRESS_MODE,
   isKeypressMode,
