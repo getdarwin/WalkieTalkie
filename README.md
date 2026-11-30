@@ -12,7 +12,7 @@ Twilio SMS/Call → WalkieTalkie → Slack thread
 
 - **SMS relay** — every inbound SMS posts to a Slack thread, one thread per line per day
 - **OTP detection** — 4–8 digit codes are highlighted and broadcast to the channel so they're visible without opening the thread
-- **Voice calls** — records the call silently, uploads the MP3 to Slack, and transcribes it with Groq Whisper (Spanish, Portuguese, English)
+- **Voice calls** — records the call silently, uploads the MP3 to Slack, and transcribes it with Deepgram (Spanish, Portuguese, English)
 - **Capability scanning** — checks each number's SMS/Voice/MMS/Fax capabilities directly from the Twilio API, no assumptions by country
 - **Admin UI** — configure everything from Slack's App Home tab: credentials, channels, number directory
 - **CSV bulk management** — download the full number list as CSV, edit in any spreadsheet, upload back
@@ -52,7 +52,8 @@ Twilio SMS/Call → WalkieTalkie → Slack thread
 - **A Twilio account** with phone numbers ([twilio.com](https://twilio.com))
 - **A Slack workspace** where you can create an app
 - **ngrok** (for local development) or a server with a public URL (for production)
-- Optional: **Groq API key** for voice transcription ([console.groq.com](https://console.groq.com))
+- Optional: **Deepgram API key** for voice transcription ([console.deepgram.com](https://console.deepgram.com))
+- Optional: **Anthropic API key** for the AI layer of IVR keypress detection ([platform.claude.com](https://platform.claude.com))
 
 ---
 
@@ -111,7 +112,8 @@ Edit `.env`:
 | `SLACK_BOT_TOKEN` | Slack App → OAuth & Permissions |
 | `SLACK_SIGNING_SECRET` | Slack App → Basic Information |
 | `SLACK_DEFAULT_CHANNEL` | Right-click a Slack channel → Copy Channel ID (starts with `C`) |
-| `GROQ_API_KEY` | [console.groq.com](https://console.groq.com) — optional, enables transcription |
+| `DEEPGRAM_API_KEY` | [console.deepgram.com](https://console.deepgram.com) — optional, enables transcription |
+| `ANTHROPIC_API_KEY` | [platform.claude.com](https://platform.claude.com) — optional, AI layer of IVR keypress detection |
 | `ADMIN_SECRET` | Any secret string — protects `/logs` and `/capabilities` endpoints (optional) |
 | `PORT` | Default: `3000` |
 
@@ -211,7 +213,8 @@ WEBHOOK_BASE_URL=https://your-app.up.railway.app
 SLACK_BOT_TOKEN=xoxb-...
 SLACK_SIGNING_SECRET=...
 SLACK_DEFAULT_CHANNEL=CXXXXXXXX
-GROQ_API_KEY=...          # optional, for transcription
+DEEPGRAM_API_KEY=...      # optional, for transcription
+ANTHROPIC_API_KEY=...     # optional, AI layer of IVR keypress detection
 ADMIN_SECRET=...          # optional, protects /logs and /capabilities
 ```
 
@@ -359,6 +362,26 @@ Changes take effect immediately — no restart needed.
 
 ---
 
+## Zadarma Lines
+
+Besides Twilio, lines can be provided by **Zadarma**: set `provider: zadarma` on the line (App Home, CSV column
+`provider`, `config/numbers.json` or `POST /lines`). Voice reaches WalkieTalkie through a Twilio SIP Domain (Zadarma →
+External Server SIP URI → `/twilio-voice`), so live IVR keypress, recording and transcription work exactly like on a
+Twilio line. SMS arrive through Zadarma's webhook at `/zadarma-webhook`.
+
+New variables: `ZADARMA_API_KEY`, `ZADARMA_API_SECRET`, `ZADARMA_TWILIO_SIP_DOMAIN`, `ZADARMA_STRICT_SIGNATURE`
+(see `.env.example`).
+
+```bash
+node scripts/configure-zadarma.js --dry-run   # preview, changes nothing
+node scripts/configure-zadarma.js             # SMS webhook + SIP URI + receive_sms per Zadarma line
+```
+
+📖 Step-by-step runbook (for people without code access): [`docs/ZADARMA_SETUP.md`](docs/ZADARMA_SETUP.md) ·
+technical reference: [`docs/ZADARMA.md`](docs/ZADARMA.md).
+
+---
+
 ## Slack App Permissions Summary
 
 | Permission | Required for |
@@ -380,7 +403,8 @@ Events: `app_home_opened`
 | `GET` | `/capabilities` | Optional `ADMIN_SECRET` | Twilio capability cache |
 | `GET` | `/numbers.csv` | None | Number directory as CSV |
 | `POST` | `/twilio-webhook` | Twilio HMAC | Inbound SMS |
-| `POST` | `/twilio-voice` | Twilio HMAC | Inbound voice call |
+| `POST` | `/twilio-voice` | Twilio HMAC | Inbound voice call (also Zadarma calls arriving over SIP) |
+| `GET`/`POST` | `/zadarma-webhook` | Zadarma `Signature` | Inbound Zadarma SMS + `zd_echo` URL verification |
 | `POST` | `/slack/events` | Slack signing secret | Slack events + interactions |
 
 For protected endpoints, pass the secret as:
