@@ -1,12 +1,12 @@
 const express = require('express');
 const { WebClient } = require('@slack/web-api');
-const Groq = require('groq-sdk');
 const twilio = require('twilio');
 const twilioValidate = require('../middleware/twilioValidate');
 const { getSetting } = require('../services/settings');
 const { getFriendlyName, getChannel, getLanguage, getKeypressConfig } = require('../services/numbers');
 const { checkAndCacheCapabilities } = require('../services/capabilities');
 const { resolveCallParties } = require('../services/phone');
+const { transcribeRecording } = require('../services/transcription');
 
 const DEFAULT_ZADARMA_SIP_DOMAIN = 'darwin-zadarma.sip.twilio.com';
 const { saveCallThread, getCallThread, updateCallThread } = require('../services/callThreads');
@@ -159,32 +159,6 @@ async function uploadAudioToSlack({ channel, threadTs, buffer, filename, duratio
     filename,
     title: `📞 Recording — ${duration}s`,
   });
-}
-
-/**
- * Transcribes an MP3 buffer using Groq Whisper.
- * Returns null if GROQ_API_KEY is not set or transcription fails.
- *
- * @param {Buffer} buffer  MP3 audio buffer
- * @param {string} filename
- * @returns {Promise<string|null>}
- */
-async function transcribeWithGroq(buffer, filename, language = null) {
-  if (!process.env.GROQ_API_KEY) return null;
-
-  const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-
-  // Groq expects a File-like object — wrap the buffer
-  const file = new File([buffer], filename, { type: 'audio/mpeg' });
-
-  const result = await groq.audio.transcriptions.create({
-    file,
-    model: 'whisper-large-v3-turbo',
-    response_format: 'text',
-    ...(language ? { language } : {}),
-  });
-
-  return typeof result === 'string' ? result.trim() : null;
 }
 
 // ─── POST /twilio-voice ───────────────────────────────────────────────────────
@@ -473,7 +447,7 @@ async function processRecording(CallSid, RecordingUrl, RecordingDuration) {
     // Upload audio + transcribe in parallel
     const [, transcript] = await Promise.all([
       uploadAudioToSlack({ channel: thread.channel, threadTs: thread.threadTs, buffer, filename, duration }),
-      transcribeWithGroq(buffer, filename, language),
+      transcribeRecording(buffer, { language }),
     ]);
 
     console.log(`[voice] Audio uploaded to Slack  CallSid=${CallSid}`);

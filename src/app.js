@@ -60,7 +60,7 @@ app.get('/capabilities', adminAuth, async (req, res) => {
 //   routing: "walkietalkie" or "vapi" (detected from Twilio voiceUrl/smsUrl in capabilities cache)
 //   sms/voice: yes/no from capabilities cache (blank if not yet scanned)
 //   keypress_mode: auto | fixed | none — blank means "inherit the global default"
-//   dtmf: digits pressed in fixed mode; language: forced Whisper language (blank = auto)
+//   dtmf: digits pressed in fixed mode; language: forced transcription language (blank = auto)
 //   provider: twilio | zadarma (blank in the directory = twilio)
 // Escapes a CSV field: neutralizes spreadsheet formula injection (=, +, -, @)
 // and quotes fields containing commas, quotes, or newlines.

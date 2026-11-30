@@ -102,7 +102,7 @@ async function getKeypressConfig(phoneNumber) {
 
 /**
  * Returns the transcription language ISO-639-1 code for a number (e.g. "es", "pt").
- * Returns null if not configured — Whisper will auto-detect.
+ * Returns null if not configured — Deepgram will auto-detect.
  *
  * @param {string} phoneNumber  E.164 format
  * @returns {Promise<string|null>}

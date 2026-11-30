@@ -11,8 +11,9 @@ Node.js/Express service that receives SMS messages and voice calls from ~370 Twi
 - **Twilio SDK**: `twilio` (request validation, TwiML, REST API)
 - **Slack SDK**: `@slack/bolt` (App Home, block actions, modals) + `@slack/web-api` (threading)
 - **Scheduler**: `node-cron` (periodic capability re-sync)
-- **Transcription**: `groq-sdk` with `whisper-large-v3-turbo` (optional, multilingual); the same key
-  powers the LLM layer of IVR keypress detection (`qwen/qwen3.8-27b`)
+- **Transcription**: Deepgram pre-recorded API (`nova-3`, `language=multi` + es/pt/en hints, `smart_format`),
+  native fetch in `services/transcription.js` (optional, `DEEPGRAM_API_KEY`)
+- **IVR keypress LLM layer**: Claude Sonnet 5.5 via `@anthropic-ai/sdk` (optional, `ANTHROPIC_API_KEY`)
 - **Live IVR listening**: Twilio Real-Time Transcription (`<Start><Transcription>`, Deepgram nova-3,
   `languageCode="multi"`)
 
@@ -37,7 +38,8 @@ src/
   services/
     numbers.js                  # config/numbers.json CRUD (hot-reload on every request)
     slack.js                    # OTP parsing, Block Kit builder, thread management
-    ivrKeypress.js              # Detects "press <key>" (EN/ES/PT) in live IVR transcripts
+    ivrKeypress.js              # Detects "press <key>" (EN/ES/PT) in live IVR transcripts (regex + Claude fallback)
+    transcription.js            # transcribeRecording(): Deepgram nova-3 pre-recorded, never throws
     logger.js                   # Appends to data/logs.json (last 1000 entries)
     capabilities.js             # Twilio capability sync, cron scheduler, cache
     settings.js                 # data/settings.json with env var fallbacks
@@ -77,8 +79,9 @@ docs/
 | `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-...`) |
 | `SLACK_SIGNING_SECRET` | Slack app signing secret (Basic Information page) |
 | `SLACK_DEFAULT_CHANNEL` | Slack channel ID for numbers with no override |
-| `GROQ_API_KEY` | Optional — enables Groq Whisper transcription and the LLM layer of IVR keypress detection |
-| `IVR_KEYPRESS_LLM_MODEL` | Optional — Groq text model for keypress detection (default `qwen/qwen3.8-27b`) |
+| `DEEPGRAM_API_KEY` | Optional — enables Deepgram transcription of call recordings |
+| `ANTHROPIC_API_KEY` | Optional — enables the Claude LLM layer of IVR keypress detection |
+| `IVR_KEYPRESS_LLM_MODEL` | Optional — Claude model for keypress detection (default `claude-sonnet-5-5`) |
 | `ADMIN_SECRET` | Optional — protects /logs, /capabilities and /numbers.csv with bearer token auth |
 | `LINES_API_SECRET` | Bearer token for `POST/DELETE /lines` (n8n purchase flow). Required — without it those endpoints answer 503 |
 | `ZADARMA_API_KEY` / `ZADARMA_API_SECRET` | Optional — Zadarma API credentials (also editable from the App Home). The secret also signs Zadarma webhooks |
@@ -115,7 +118,7 @@ docs/
 ### Voice Handling
 - Incoming call → Slack thread notification + `<Start><Transcription>` + silent `<Record>` from second zero
 - The IVR is listened to live and the key it asks for is pressed automatically (see next section)
-- On recording callback: download MP3 from Twilio (30s timeout), upload to Slack, transcribe via Groq
+- On recording callback: download MP3 from Twilio (30s timeout), upload to Slack, transcribe via Deepgram
 - Transcription is multilingual (Spanish, Portuguese, English)
 - Call threads keyed by `channel:toNumber:YYYY-MM-DD` — one thread per line per day
 
@@ -132,10 +135,11 @@ lottery, so calls are now handled like this:
    by a key — "press 9", "presione el 0", "aperte a tecla oito", "press pound" — in EN/ES/PT.
    Spoken codes ("your code is 1 6 9 4 2 9") never match because no verb precedes them.
    **Two-layer detection** (`detectKeypressSmart()`): regex first (instant, free); if it misses
-   on a *final* segment, the last 3 final segments are joined and sent to a Groq text model
-   (`qwen/qwen3.8-27b`, override with `IVR_KEYPRESS_LLM_MODEL`) that must answer strict
-   JSON `{key, confidence}`; accepted only if confidence ≥ 0.7 and key is a valid DTMF key.
-   Partial segments are regex-only. Uses the existing `GROQ_API_KEY`; without it the LLM layer
+   on a *final* segment, the last 3 final segments are joined and sent to Claude
+   (`claude-sonnet-5-5`, override with `IVR_KEYPRESS_LLM_MODEL`; thinking `between_tools` for latency,
+   effort `low`, structured output `{key, confidence}` with `key` limited to DTMF keys, server-side
+   refusal fallback, 6s timeout, no retries; a `refusal` never presses); accepted only if confidence ≥ 0.7 and key is a valid DTMF key.
+   Partial segments are regex-only. Uses `ANTHROPIC_API_KEY`; without it the LLM layer
    is silently off. The Slack note says "(entendido por IA)" and the log carries `source: llm`.
 3. On the first match, a one-shot Redis lock (`ivrpress:<CallSid>`, SET NX) guarantees a
    single press, then the live call is redirected via REST (`calls(sid).update({ twiml })`)
@@ -160,12 +164,12 @@ any instruction detected the thread gets "🎧 IVR did not ask for any key. Hear
 App Home: a global "Tecla del IVR" section with ✏️ Edit (auto/none), a "Modo de tecla" select in
 the line modal (inherit/auto/fixed/none + digits field, validated), and a per-line badge
 (`🎧 Auto` / `🔢 Fijo: ww1` / `🚫 Sin tecla`, with `(default)` when inherited).
-Tests: `npm test` (`tests/ivrKeypress.test.js`, `tests/ivrKeypressLlm.test.js`, `tests/keypressMode.test.js`).
+Tests: `npm test` (`tests/ivrKeypress.test.js`, `tests/ivrKeypressLlm.test.js`, `tests/keypressMode.test.js`, `tests/transcription.test.js`).
 
 ### ⚠️ Still known-broken
-**`getLanguage()` forces the wrong language into Whisper.** The IVR's language does not
+**`getLanguage()` forces the wrong language into the transcriber.** The IVR's language does not
 correlate with the line's country — a US line speaks Spanish, AR lines speak English. A
-forced mismatch yields garbage like `"Seu código de verificación es"`. Let Whisper auto-detect.
+forced mismatch yields garbage like `"Seu código de verificación es"`. Leave the line's language blank so Deepgram auto-detects (`language=multi`).
 
 `parseOtp()` returns the first `\d{4,8}` it finds, which produces false positives
 (a Brazilian radio ad yielded `2016`; a scam call impersonating a bank yielded `1520`) and
@@ -265,11 +269,14 @@ node scripts/configure-from-csv.js path/to/numbers.csv
 
 ## Deploy (production)
 ```bash
-vercel deploy --prod   # from the working branch — THIS is how prod gets updated
-curl https://walkietalkie-kappa.vercel.app/health
+vercel deploy --prod --scope darwin-ai   # from the working branch — THIS is how prod gets updated
+curl https://walkietalkie-iota.vercel.app/health
 ```
-- Production is the Vercel project `walkietalkie` (alias `walkietalkie-kappa.vercel.app`). Twilio webhooks
-  and Slack request URLs point there.
+- Production is the Vercel project `darwin-ai/walkietalkie` (public alias `walkietalkie-iota.vercel.app`;
+  the `*-darwin-ai.vercel.app` aliases sit behind Vercel login, never give those to Twilio/Slack), with
+  Upstash Redis `walkietalkie-redis` from the Vercel Marketplace (`KV_REST_API_*`).
+- The previous instance (`walkietalkie-kappa.vercel.app`, a personal Vercel account outside Darwin) is
+  being retired: Twilio, Zadarma, Slack and n8n move to the new URL during the cut-over.
 - A push to `main` does **not** deploy: work lives on `feat/vercel-serverless-migration` (PR #2 open) and
   prod is deployed from that branch with the CLI.
 - Production Twilio credentials live in Redis `settings` (set from the Slack App Home). The token in a
